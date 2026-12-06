@@ -21,6 +21,8 @@ Usage:
     python scripts/bench_toolguard_service.py                    # both modes
     python scripts/bench_toolguard_service.py --mode inproc
     python scripts/bench_toolguard_service.py --mode http --concurrency 1,4,16 --requests 2000
+    python scripts/bench_toolguard_service.py --mode http --http-workers 1,2,4 \
+        --output data/toolguard_service_bench_multiworker.json
 """
 
 from __future__ import annotations
@@ -214,6 +216,7 @@ def run_http(
     payload: dict,
     warmup: int,
     port: int,
+    workers: int = 1,
     startup_timeout_s: float = 120.0,
     log_path: Path | None = None,
 ) -> dict:
@@ -233,6 +236,8 @@ def run_http(
         "--port",
         str(port),
     ]
+    if workers > 1:  # single-process baseline stays spawn-free
+        cmd += ["--workers", str(workers)]
     started = time.perf_counter()
     with log_path.open("w", encoding="utf-8") as log:
         process = subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env, stdout=log, stderr=log)
@@ -255,7 +260,7 @@ def run_http(
             if cold_start_s is None:
                 raise RuntimeError(f"uvicorn did not become ready within {startup_timeout_s}s")
 
-            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60.0) as client:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10.0) as client:
                 def call() -> dict:
                     response = client.post("/v1/repair", json=payload)
                     response.raise_for_status()
@@ -272,13 +277,23 @@ def run_http(
                     "uvicorn process spawn -> first /healthz with ready=true "
                     "(includes interpreter start, imports, ruleset load)"
                 ),
-                "uvicorn_workers": 1,
+                "uvicorn_workers": workers,
                 "port": port,
                 "warmup_requests": warmup,
                 "levels": levels,
             }
         finally:
-            process.terminate()
+            # ``uvicorn --workers N`` spawns child processes; on Windows a plain
+            # ``terminate()`` leaves the workers alive and holding the listening socket.
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired:
@@ -295,6 +310,11 @@ def main() -> int:
     parser.add_argument("--requests", type=int, default=2000, help="requests per level")
     parser.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--http-workers",
+        default="1",
+        help="comma-separated uvicorn worker counts for http mode (e.g. 1,2,4)",
+    )
     args = parser.parse_args()
 
     ruleset_path = Path(args.ruleset)
@@ -302,6 +322,7 @@ def main() -> int:
         print(f"ruleset not found: {ruleset_path}; run scripts/build_toolguard_ruleset.py", file=sys.stderr)
         return 2
     concurrency_levels = [int(level) for level in args.concurrency.split(",") if level.strip()]
+    http_workers = [int(value) for value in args.http_workers.split(",") if value.strip()]
     payload = dict(DEFAULT_PAYLOAD)
 
     report: dict = {
@@ -321,10 +342,20 @@ def main() -> int:
             ruleset_path, concurrency_levels, args.requests, payload, args.warmup
         )
     if args.mode in ("http", "both"):
-        print("running http mode ...", file=sys.stderr)
-        report["runs"]["http"] = run_http(
-            ruleset_path, concurrency_levels, args.requests, payload, args.warmup, args.port
-        )
+        report["runs"]["http"] = []
+        for index, workers in enumerate(http_workers):
+            print(f"running http mode (workers={workers}) ...", file=sys.stderr)
+            result = run_http(
+                ruleset_path,
+                concurrency_levels,
+                args.requests,
+                payload,
+                args.warmup,
+                port=args.port + index,
+                workers=workers,
+            )
+            result["workers"] = workers
+            report["runs"]["http"].append(result)
 
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
