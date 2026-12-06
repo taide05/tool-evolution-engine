@@ -10,47 +10,10 @@ from __future__ import annotations
 import json
 import logging
 import time
-from pathlib import Path
 
-from tool_evolution.toolguard.rules import RepairResult
 from tool_evolution.toolguard.service.models import RepairRequest
 
-
-def _repaired_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value",
-        repairable=True,
-        proposed=True,
-        rules=["coerce_number:page"],
-        function_name="get_weather",
-        arguments={"city": "Paris", "units": "metric"},
-        schema_valid=True,
-        reason="coerced argument types to schema",
-    )
-
-
-def _no_repair_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value",
-        repairable=False,
-        proposed=False,
-        reason="no type coercion opportunity",
-    )
-
-
-def _rejected_result() -> RepairResult:
-    return RepairResult(
-        kind="missing_required",
-        repairable=False,
-        proposed=True,
-        rules=["fill_required_from_schema:units"],
-        function_name="get_weather",
-        arguments={"city": "Paris"},
-        schema_valid=False,
-        schema_errors=["missing required property 'units'"],
-        rejected_proposals=["fill_required_from_schema:units: missing required property 'units'"],
-        reason="all 1 proposed repair(s) were rejected by schema validation",
-    )
+from ._results import no_repair_result, rejected_result, repaired_result
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +59,7 @@ def test_repair_returns_repaired(make_service, ruleset, repair_request) -> None:
 
     def stub(call, active_ruleset):
         seen.append((call, active_ruleset))
-        return _repaired_result()
+        return repaired_result()
 
     service = make_service(repair_fn=stub)
     response = service.repair(repair_request)
@@ -115,7 +78,7 @@ def test_repair_returns_repaired(make_service, ruleset, repair_request) -> None:
 
 
 def test_repair_no_repair(make_service, repair_request) -> None:
-    service = make_service(repair_fn=lambda call, ruleset: _no_repair_result())
+    service = make_service(repair_fn=lambda call, ruleset: no_repair_result())
     response = service.repair(repair_request)
     assert response.decision == "no_repair"
     assert response.repaired is False
@@ -126,7 +89,7 @@ def test_repair_no_repair(make_service, repair_request) -> None:
 
 
 def test_repair_rejected(make_service, repair_request) -> None:
-    service = make_service(repair_fn=lambda call, ruleset: _rejected_result())
+    service = make_service(repair_fn=lambda call, ruleset: rejected_result())
     response = service.repair(repair_request)
     assert response.decision == "rejected"
     assert response.repaired is False
@@ -135,7 +98,7 @@ def test_repair_rejected(make_service, repair_request) -> None:
 
 
 def test_request_ids_are_unique(make_service, repair_request) -> None:
-    service = make_service(repair_fn=lambda call, ruleset: _no_repair_result())
+    service = make_service(repair_fn=lambda call, ruleset: no_repair_result())
     first = service.repair(repair_request)
     second = service.repair(repair_request)
     assert first.request_id != second.request_id
@@ -163,7 +126,7 @@ def test_internal_exception_is_fail_open(make_service, repair_request) -> None:
 def test_timeout_is_fail_open(make_service, repair_request) -> None:
     def slow(call, ruleset):
         time.sleep(0.4)
-        return _repaired_result()
+        return repaired_result()
 
     service = make_service(repair_fn=slow, timeout_ms=50)
     started = time.perf_counter()
@@ -180,7 +143,7 @@ def test_timeout_is_fail_open(make_service, repair_request) -> None:
 def test_call_deadline_caps_configured_timeout(make_service, repair_request) -> None:
     def slow(call, ruleset):
         time.sleep(0.4)
-        return _repaired_result()
+        return repaired_result()
 
     service = make_service(repair_fn=slow, timeout_ms=5000)
     deadline = time.monotonic() + 0.05
@@ -201,7 +164,7 @@ def test_stub_receives_mapped_tool_call(make_service, ruleset) -> None:
     def stub(call, active_ruleset):
         captured["call"] = call
         captured["ruleset"] = active_ruleset
-        return _no_repair_result()
+        return no_repair_result()
 
     service = make_service(repair_fn=stub)
     request = RepairRequest(
@@ -254,10 +217,8 @@ def test_default_repair_fn_honestly_does_not_repair_semantic_errors(make_service
 # ---------------------------------------------------------------------------
 # hot reload (S4 #19, S1 #8/#9)
 # ---------------------------------------------------------------------------
-def test_reload_from_file_swaps_version(make_service, ruleset, ruleset_factory, tmp_path: Path) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    ruleset.dump(path)
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+def test_reload_from_file_swaps_version(service_with_ruleset_file, ruleset_factory) -> None:
+    service, path = service_with_ruleset_file()
 
     newer = ruleset_factory(built_at="2026-12-07T00:00:00+00:00")
     newer.dump(path)
@@ -269,10 +230,8 @@ def test_reload_from_file_swaps_version(make_service, ruleset, ruleset_factory, 
     assert service.health().ruleset_version == newer.version
 
 
-def test_reload_bad_file_keeps_old_ruleset(make_service, ruleset, tmp_path: Path) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    path.write_text("{this is not json", encoding="utf-8")
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+def test_reload_bad_file_keeps_old_ruleset(service_with_ruleset_file) -> None:
+    service, _path = service_with_ruleset_file(dump=False)
     before = service.health().ruleset_version
 
     result = service.reload()
@@ -304,7 +263,7 @@ def test_requests_see_old_or_new_ruleset_but_never_a_partial_one(
 
     def stub(call, active_ruleset):
         seen.append(active_ruleset.version)
-        return _no_repair_result()
+        return no_repair_result()
 
     service = make_service(repair_fn=stub, ruleset_override=old, loader=lambda: new)
     request = RepairRequest(tool_name="get_weather", arguments={"city": "Paris"}, error="boom")
@@ -319,7 +278,7 @@ def test_requests_see_old_or_new_ruleset_but_never_a_partial_one(
 # observability: metrics + structured logs (S1 #10, Phase 4)
 # ---------------------------------------------------------------------------
 def test_metrics_track_decisions_and_latency(make_service) -> None:
-    results = iter([_repaired_result(), _no_repair_result(), _rejected_result()])
+    results = iter([repaired_result(), no_repair_result(), rejected_result()])
     service = make_service(repair_fn=lambda call, ruleset: next(results))
     request = RepairRequest(tool_name="get_weather", arguments={"city": "Paris"}, error="boom")
     for _ in range(3):
@@ -334,10 +293,8 @@ def test_metrics_track_decisions_and_latency(make_service) -> None:
     assert 'toolguard_service_ruleset_info{version="' in text
 
 
-def test_metrics_track_reloads(make_service, ruleset, ruleset_factory, tmp_path: Path) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    ruleset.dump(path)
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+def test_metrics_track_reloads(service_with_ruleset_file, ruleset_factory) -> None:
+    service, path = service_with_ruleset_file()
     newer = ruleset_factory(built_at="2026-12-07T00:00:00+00:00")
     newer.dump(path)
     assert service.reload().reloaded is True
@@ -351,7 +308,7 @@ def test_metrics_track_reloads(make_service, ruleset, ruleset_factory, tmp_path:
 
 
 def test_repair_emits_one_structured_json_log_line(make_service, repair_request, caplog) -> None:
-    service = make_service(repair_fn=lambda call, ruleset: _repaired_result())
+    service = make_service(repair_fn=lambda call, ruleset: repaired_result())
     with caplog.at_level(logging.INFO, logger="toolguard.service"):
         response = service.repair(repair_request)
 
@@ -382,11 +339,9 @@ def test_fail_open_decision_still_logs_one_json_line(make_service, repair_reques
 
 
 def test_reload_emits_structured_json_log(
-    make_service, ruleset, ruleset_factory, tmp_path: Path, caplog
+    service_with_ruleset_file, ruleset_factory, caplog
 ) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    ruleset.dump(path)
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+    service, path = service_with_ruleset_file()
     newer = ruleset_factory(built_at="2026-12-07T00:00:00+00:00")
     newer.dump(path)
 
@@ -401,10 +356,8 @@ def test_reload_emits_structured_json_log(
     assert payload["ruleset_version"] == result.ruleset_version == newer.version
 
 
-def test_failed_reload_emits_error_log(make_service, ruleset, tmp_path: Path, caplog) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    path.write_text("{broken", encoding="utf-8")
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+def test_failed_reload_emits_error_log(service_with_ruleset_file, caplog) -> None:
+    service, _path = service_with_ruleset_file(dump=False)
 
     with caplog.at_level(logging.INFO, logger="toolguard.service"):
         result = service.reload()

@@ -12,27 +12,9 @@ import json
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from tool_evolution.toolguard.rules import RepairResult
 from tool_evolution.toolguard.service.mcp_server import MCP_TOOL_NAME, create_mcp
 
-
-def repaired_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value",
-        repairable=True,
-        proposed=True,
-        rules=["coerce_number:page"],
-        function_name="get_weather",
-        arguments={"city": "Paris", "units": "metric"},
-        schema_valid=True,
-        reason="coerced argument types to schema",
-    )
-
-
-def no_repair_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value", repairable=False, proposed=False, reason="no type coercion opportunity"
-    )
+from ._results import no_repair_result, repaired_result
 
 
 def payload_of(result) -> dict:

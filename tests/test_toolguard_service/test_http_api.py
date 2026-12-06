@@ -12,41 +12,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tool_evolution.toolguard.rules import RepairResult
 from tool_evolution.toolguard.service.api import create_app
 
-
-def repaired_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value",
-        repairable=True,
-        proposed=True,
-        rules=["coerce_number:page"],
-        function_name="get_weather",
-        arguments={"city": "Paris", "units": "metric"},
-        schema_valid=True,
-        reason="coerced argument types to schema",
-    )
-
-
-def no_repair_result() -> RepairResult:
-    return RepairResult(
-        kind="invalid_value", repairable=False, proposed=False, reason="no type coercion opportunity"
-    )
-
-
-def rejected_result() -> RepairResult:
-    return RepairResult(
-        kind="missing_required",
-        repairable=False,
-        proposed=True,
-        rules=["fill_required_from_schema:units"],
-        function_name="get_weather",
-        arguments={"city": "Paris"},
-        schema_valid=False,
-        schema_errors=["missing required property 'units'"],
-        reason="all 1 proposed repair(s) were rejected by schema validation",
-    )
+from ._results import no_repair_result, rejected_result, repaired_result
 
 
 def _http_client(app) -> httpx.AsyncClient:
@@ -230,10 +198,8 @@ async def test_too_many_available_tools_is_422(app_factory) -> None:
 # ---------------------------------------------------------------------------
 # /v1/admin/reload (S1 #8, #9)
 # ---------------------------------------------------------------------------
-async def test_reload_success_changes_version(app_factory, make_service, ruleset, ruleset_factory, tmp_path: Path) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    ruleset.dump(path)
-    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+async def test_reload_success_changes_version(service_with_ruleset_file, ruleset_factory) -> None:
+    service, path = service_with_ruleset_file()
     newer = ruleset_factory(built_at="2026-12-07T00:00:00+00:00")
     newer.dump(path)
 
@@ -248,10 +214,9 @@ async def test_reload_success_changes_version(app_factory, make_service, ruleset
         assert health["ruleset_version"] == newer.version
 
 
-async def test_reload_bad_file_keeps_old_version(app_factory, ruleset, tmp_path: Path) -> None:
-    path = tmp_path / "toolguard_ruleset.json"
-    path.write_text("{broken", encoding="utf-8")
-    app = app_factory(ruleset_path=str(path))
+async def test_reload_bad_file_keeps_old_version(service_with_ruleset_file) -> None:
+    service, _path = service_with_ruleset_file(dump=False)
+    app = create_app(service)
     async with _http_client(app) as client:
         before = (await client.get("/healthz")).json()["ruleset_version"]
         response = await client.post("/v1/admin/reload")
