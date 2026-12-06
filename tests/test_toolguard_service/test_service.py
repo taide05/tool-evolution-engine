@@ -364,3 +364,55 @@ def test_repair_emits_one_structured_json_log_line(make_service, repair_request,
     assert payload["rules"] == ["coerce_number:page"]
     assert payload["latency_ms"] >= 0
     assert payload["ruleset_version"] == response.ruleset_version
+
+
+def test_fail_open_decision_still_logs_one_json_line(make_service, repair_request, caplog) -> None:
+    def boom(call, ruleset):
+        raise RuntimeError("boom")
+
+    service = make_service(repair_fn=boom)
+    with caplog.at_level(logging.INFO, logger="toolguard.service"):
+        service.repair(repair_request)
+
+    records = [record for record in caplog.records if record.name == "toolguard.service"]
+    assert len(records) == 1
+    payload = json.loads(records[0].getMessage())
+    assert payload["decision"] == "error"
+    assert payload["event"] == "repair"
+
+
+def test_reload_emits_structured_json_log(
+    make_service, ruleset, ruleset_factory, tmp_path: Path, caplog
+) -> None:
+    path = tmp_path / "toolguard_ruleset.json"
+    ruleset.dump(path)
+    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+    newer = ruleset_factory(built_at="2026-12-07T00:00:00+00:00")
+    newer.dump(path)
+
+    with caplog.at_level(logging.INFO, logger="toolguard.service"):
+        result = service.reload()
+
+    records = [record for record in caplog.records if record.name == "toolguard.service"]
+    assert len(records) == 1
+    payload = json.loads(records[0].getMessage())
+    assert payload["event"] == "reload"
+    assert payload["result"] == "ok"
+    assert payload["ruleset_version"] == result.ruleset_version == newer.version
+
+
+def test_failed_reload_emits_error_log(make_service, ruleset, tmp_path: Path, caplog) -> None:
+    path = tmp_path / "toolguard_ruleset.json"
+    path.write_text("{broken", encoding="utf-8")
+    service = make_service(ruleset_override=ruleset, ruleset_path=str(path))
+
+    with caplog.at_level(logging.INFO, logger="toolguard.service"):
+        result = service.reload()
+
+    assert result.reloaded is False
+    records = [record for record in caplog.records if record.name == "toolguard.service"]
+    assert len(records) == 1
+    payload = json.loads(records[0].getMessage())
+    assert payload["event"] == "reload"
+    assert payload["result"] == "error"
+    assert payload["error"]
