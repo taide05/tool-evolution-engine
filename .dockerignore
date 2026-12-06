@@ -3,6 +3,8 @@ __pycache__
 *.pyc
 tests
 benchmarks/runs
-data
+data/*
+!data/toolguard_ruleset.json
 docs
 .venv
+.scratch
