@@ -40,6 +40,10 @@ RulesetLoader = Callable[[], RuleSet]
 _LOGGER = logging.getLogger("toolguard.service")
 
 
+def _emit(logger: logging.Logger, fields: dict, level: int = logging.INFO) -> None:
+    logger.log(level, json.dumps(fields, ensure_ascii=False, sort_keys=True))
+
+
 def default_repair_fn(call: ToolCall, ruleset: RuleSet) -> RepairResult:
     """The production repair path: main-branch ``repair_failure`` with the loaded ruleset.
 
@@ -108,17 +112,15 @@ class ToolGuardService:
         try:
             ruleset = RuleSet.load(config.ruleset_path)
         except Exception as exc:  # noqa: BLE001 - startup must not die on a bad artifact
-            log.warning(
-                json.dumps(
-                    {
-                        "event": "startup",
-                        "result": "ruleset_unavailable",
-                        "ruleset_path": str(config.ruleset_path),
-                        "error": f"{type(exc).__name__}: {exc}",
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
+            _emit(
+                log,
+                {
+                    "event": "startup",
+                    "result": "ruleset_unavailable",
+                    "ruleset_path": str(config.ruleset_path),
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+                logging.WARNING,
             )
         return cls(
             ruleset,
@@ -283,7 +285,7 @@ class ToolGuardService:
         )
 
     def _log(self, fields: dict) -> None:
-        self._logger.info(json.dumps(fields, ensure_ascii=False, sort_keys=True))
+        _emit(self._logger, fields)
 
     # -- lifecycle ----------------------------------------------------------
     def shutdown(self) -> None:
