@@ -56,6 +56,11 @@ python scripts/run_mcp_server.py
 # 7.（增量三）执行层评测：2000 任务 skill_plan vs llm_plan 对比
 #    （llm_plan live 臂需 .env 配 TOOLEVO_DEEPSEEK_API_KEY，无 key 自动 degraded 诚实标注）
 python scripts/run_execution_eval.py --num-tasks 2000 --output exec_eval_results.json
+
+# 8. 在线修复服务（ToolGuard repair-as-a-service；架构/接口/压测见 TOOLGUARD.md）
+python scripts/build_toolguard_ruleset.py
+python -m uvicorn tool_evolution.toolguard.service.api:app --host 127.0.0.1 --port 8000
+python -m tool_evolution.toolguard.service.mcp_server --transport stdio
 ```
 
 ## 架构概览

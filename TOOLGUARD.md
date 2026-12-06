@@ -238,6 +238,55 @@ V4 的一个已知局限是 **ceiling effect**：三个模型在紧预算 clean+
 
 因此“接入新工具层”是 adapter 级别的工作，不是重写中间件；MCP demo 里 `ToolGuard` 本体零改动。MCP V2 覆盖的三类真实故障（server 进程硬崩溃/断链重连、server 侧 isError epoch、未知工具名漂移）最终都归一到中间件的同一套 `CallResult` 错误 taxonomy 上。
 
+## 在线修复服务（repair-as-a-service，2026-12-06 新增）
+
+上面三线证据都基于"中间件在进程内"或离线/live 脚本。本增量把同一套确定性修复做成**可部署的在线服务**：调用方在工具调用失败后把 `(tool_name, arguments, error, query?)` 发给服务，拿回修复提议后自己重试。服务**不执行工具、不做代理**，只复用 `repair_failure` 的规则；修复算法与离线/live 口径不变。
+
+### 架构
+
+```text
+HTTP (FastAPI)   /healthz  /v1/repair  /metrics  /v1/admin/reload
+MCP  (FastMCP)   repair_tool_call（stdio / streamable-http）
+                        │
+                ToolGuardService（深模块：fail-open + 超时 + metrics + 热更新）
+                        │
+                RuleSet（toolguard-ruleset/1：schemas + memory + extractors + 内容版本）
+```
+
+- 规则集离线构建：`python scripts/build_toolguard_ruleset.py`（默认全部成功调用；`--models fixed-three` 为评测口径），产物约 2.1 MB，`data/` gitignored。
+- 启动加载规则集；`POST /v1/admin/reload` 原子热更新（失败保留旧版本）。
+- fail-open：内部异常/超时（默认 2000ms）/规则集不可用统一返回 `decision=error|not_ready`、`repaired=false`，HTTP 仍 200，调用方不会被服务阻塞。
+- 可观测：`/metrics` 输出 Prometheus 文本（请求计数、延迟直方图、reload 计数、版本 gauge）；每条请求一行 JSON 日志。
+- 可选鉴权：设置 `TOOLGUARD_SERVICE_KEY` 后 `/v1/*` 与 `/metrics` 需要 `X-API-Key`；`/healthz` 豁免。
+
+### 本机受控验证（2026-12-06，Windows 10 / Python 3.13 / uvicorn 0.52.1）
+
+- 53 个服务测试（RuleSet 7 / Service 23 / HTTP 17 / MCP 6）；全仓 515 tests 全绿。
+- 真实规则集 2,140,105 B、version `dbd72d0c5b22`；`trends_for_youtube_music_api_detailed` 的 `country` 修复与 CLI 一致（`{"country":"US"}`，`memory_value_normalize:country`）。
+- 压测（单机、单 payload、1000 请求/档、conc16 重复 3 次）：
+
+| uvicorn workers | conc16 median rps | p50 | p99 |
+|---|---|---|---|
+| 1 | 707 | 19.2 ms | 43.4 ms |
+| 2 | 1126 | 12.8 ms | 26.4 ms |
+| 4 | 1151 | 13.1 ms | 28.0 ms |
+
+  2 worker 相对 1 worker 约 **+59%**；4 worker 与 2 worker 基本持平。以上是本机受控测量，不是生产延迟；Windows 上 `uvicorn --workers` 被 terminate 时会遗留 worker 进程，压测脚本用 `taskkill /T` 清理。
+- Docker：`python scripts/build_toolguard_ruleset.py && docker build -f Dockerfile.service -t toolguard-service .`；镜像 `inspect.Size` 151 MB、非 root、`HEALTHCHECK /healthz`。
+- **query 文本抽取的对照（负结果）**：对 969 条可评估失败，比较服务路径（带 `extractor_map` + 任务文本）与 CLI 路径（无 extractor）：两者都修复 **594** 条，服务独有修复 **0 条**。extractor 在其中 30 条被接受，但这 30 条在 CLI 路径下全部由 `memory_replay_successful_call` 修复——在完整成功记忆下，文本抽取与记忆重放重叠，边际增量为 0。fixed-three 口径同样为 579/579、独有 0。
+- 限制：超时后线程不可取消（结果丢弃）；MCP 面未鉴权（生产需网络层隔离）；热更新需显式调用；单 payload/单机压测；规则集不进 git（构建产物）。
+
+### 复现
+
+```bash
+python scripts/build_toolguard_ruleset.py
+python -m pytest tests/test_toolguard_service -q -p no:cacheprovider
+python -m uvicorn tool_evolution.toolguard.service.api:app --host 127.0.0.1 --port 8000
+python -m tool_evolution.toolguard.service.mcp_server --transport stdio
+python scripts/bench_toolguard_service.py --mode http --http-workers 1,2 --concurrency 1,4,16 --requests 1000
+python scripts/experiment_service_query_contrast.py
+```
+
 ## 工作原理（五级修复，便宜且通用的优先）
 
 1. **确定性 schema 规则**：函数名纠错、删除/重命名 schema 外参数、schema 默认值补必填、类型转换；
