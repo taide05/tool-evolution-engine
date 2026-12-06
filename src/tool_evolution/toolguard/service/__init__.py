@@ -53,8 +53,14 @@ def create_app(service: ToolGuardService | None = None):
     return _create_app(service)
 
 
-def create_mcp(service: ToolGuardService):
+def create_mcp(
+    service: ToolGuardService, *, host: str | None = None, port: int | None = None
+):
     """Create the FastMCP server exposing ``repair_tool_call`` (lazy import)."""
-    from .mcp_server import create_mcp as _create_mcp
+    from . import mcp_server
 
-    return _create_mcp(service)
+    return mcp_server.create_mcp(
+        service,
+        host=host if host is not None else mcp_server.DEFAULT_HOST,
+        port=port if port is not None else mcp_server.DEFAULT_PORT,
+    )

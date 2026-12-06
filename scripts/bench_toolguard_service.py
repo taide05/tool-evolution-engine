@@ -175,6 +175,11 @@ def _load_ruleset(ruleset_path: Path) -> tuple[RuleSet, float]:
     return ruleset, time.perf_counter() - started
 
 
+def _read_version(ruleset_path: Path) -> str:
+    """Read the stamped version without constructing the RuleSet (cheap metadata probe)."""
+    return json.loads(ruleset_path.read_text(encoding="utf-8")).get("version", "")
+
+
 def run_inproc(
     ruleset_path: Path,
     concurrency_levels: list[int],
@@ -218,11 +223,10 @@ def run_http(
     port: int,
     workers: int = 1,
     startup_timeout_s: float = 120.0,
-    log_path: Path | None = None,
 ) -> dict:
     import httpx
 
-    log_path = log_path or Path(".scratch/online") / "bench_uvicorn.log"
+    log_path = Path(".scratch/online") / f"bench_uvicorn_{port}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["TOOLGUARD_RULESET_PATH"] = str(ruleset_path.resolve())
@@ -332,7 +336,7 @@ def main() -> int:
         "payload": payload,
         "ruleset_path": str(ruleset_path),
         "ruleset_bytes": ruleset_path.stat().st_size,
-        "ruleset_version": _load_ruleset(ruleset_path)[0].version,
+        "ruleset_version": _read_version(ruleset_path),
         "environment": _environment(),
         "runs": {},
     }
