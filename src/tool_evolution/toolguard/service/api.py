@@ -18,7 +18,7 @@ from __future__ import annotations
 import hmac
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
 from .config import SERVICE_NAME, SERVICE_VERSION, ServiceConfig, configure_logging
@@ -29,44 +29,64 @@ PROMETHEUS_MEDIA_TYPE = "text/plain; version=0.0.4"
 
 
 def create_app(service: ToolGuardService | None = None) -> FastAPI:
-    """Build the HTTP app around a :class:`ToolGuardService` (injected in tests)."""
-    if service is None:
-        config = ServiceConfig.from_env()
-        configure_logging(config.log_level)
-        service = ToolGuardService.from_config(config)
+    """Build the HTTP app around a :class:`ToolGuardService`.
+
+    With ``service=None`` (the uvicorn entrypoint) the ruleset is loaded in the lifespan
+    startup hook, not at import time; importing this module must not read the artifact or
+    spawn the repair thread pool.  Tests inject their own service, which is registered
+    immediately so plain ASGI clients (no lifespan) can use the routes.
+    """
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def lifespan(app: FastAPI):
+        if service is None:
+            config = ServiceConfig.from_env()
+            configure_logging(config.log_level)
+            app.state.service = ToolGuardService.from_config(config)
         yield
-        service.shutdown()
+        app.state.service.shutdown()
 
     app = FastAPI(title=SERVICE_NAME, version=SERVICE_VERSION, lifespan=lifespan)
-    app.state.service = service
+    if service is not None:
+        app.state.service = service
 
-    def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-        expected = service.config.api_key
+    def get_service(request: Request) -> ToolGuardService:
+        active = getattr(request.app.state, "service", None)
+        if active is None:
+            raise HTTPException(status_code=503, detail="service not initialised")
+        return active
+
+    def require_api_key(
+        request: Request,
+        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    ) -> None:
+        expected = get_service(request).config.api_key
         if expected is None:
             return
         if x_api_key is None or not hmac.compare_digest(x_api_key, expected):
             raise HTTPException(status_code=401, detail="invalid or missing API key")
 
     @app.get("/healthz", response_model=HealthStatus)
-    def healthz() -> HealthStatus:
-        return service.health()
+    def healthz(active: ToolGuardService = Depends(get_service)) -> HealthStatus:
+        return active.health()
 
     @app.post("/v1/repair", response_model=RepairResponse, dependencies=[Depends(require_api_key)])
-    def repair(request: RepairRequest) -> RepairResponse:
-        return service.repair(request)
+    def repair(
+        request: RepairRequest, active: ToolGuardService = Depends(get_service)
+    ) -> RepairResponse:
+        return active.repair(request)
 
     @app.post(
         "/v1/admin/reload", response_model=ReloadResult, dependencies=[Depends(require_api_key)]
     )
-    def reload() -> ReloadResult:
-        return service.reload()
+    def reload(active: ToolGuardService = Depends(get_service)) -> ReloadResult:
+        return active.reload()
 
     @app.get("/metrics", response_class=PlainTextResponse, dependencies=[Depends(require_api_key)])
-    def metrics() -> PlainTextResponse:
-        return PlainTextResponse(service.metrics.render_prometheus(), media_type=PROMETHEUS_MEDIA_TYPE)
+    def metrics(active: ToolGuardService = Depends(get_service)) -> PlainTextResponse:
+        return PlainTextResponse(
+            active.metrics.render_prometheus(), media_type=PROMETHEUS_MEDIA_TYPE
+        )
 
     return app
 
