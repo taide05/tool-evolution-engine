@@ -129,3 +129,28 @@ def make_service(ruleset):
     yield _make
     for service in services:
         service.shutdown()
+
+
+@pytest.fixture()
+def service_with_ruleset_file(make_service, ruleset_factory, tmp_path: Path):
+    """Build a service that reloads from a real ruleset file on disk.
+
+    ``dump=False`` writes a corrupt file instead (reload-failure tests).  Returns
+    ``(service, path)`` so tests can replace the file and call ``reload()``.
+    """
+    counter = {"n": 0}
+
+    def _make(ruleset=None, *, built_at: str = BUILT_AT, dump: bool = True, **service_kwargs):
+        active = ruleset if ruleset is not None else ruleset_factory(built_at=built_at)
+        counter["n"] += 1
+        path = tmp_path / f"ruleset_{counter['n']}.json"
+        if dump:
+            active.dump(path)
+        else:
+            path.write_text("{not json", encoding="utf-8")
+        service = make_service(
+            ruleset_override=active, ruleset_path=str(path), **service_kwargs
+        )
+        return service, path
+
+    return _make
