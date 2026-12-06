@@ -80,6 +80,19 @@ def _expect(condition: bool, message: str) -> None:
         raise RuleSetCorrupt(message)
 
 
+def _encode_key(parts: tuple[str, ...]) -> str:
+    return KEY_SEP.join(parts)
+
+
+def _decode_key(encoded: str, expected_fields: int) -> tuple[str, ...]:
+    parts = tuple(encoded.split(KEY_SEP))
+    _expect(
+        len(parts) == expected_fields,
+        f"ruleset key {encoded!r} must encode {expected_fields} fields",
+    )
+    return parts
+
+
 # ---------------------------------------------------------------------------
 # schemas <-> JSON
 # ---------------------------------------------------------------------------
@@ -133,11 +146,11 @@ def _memory_to_json(memory: SuccessMemory) -> dict[str, Any]:
     by_task: dict[str, Any] = {}
     for key, argument_sets in memory.by_task_function.items():
         _expect(len(key) == 3, f"internal memory key {key!r} is not (group, query_id, tool)")
-        by_task[KEY_SEP.join(key)] = [dict(arguments) for arguments in argument_sets]
+        by_task[_encode_key(key)] = [dict(arguments) for arguments in argument_sets]
     by_param: dict[str, Any] = {}
     for key, counter in memory.by_function_param.items():
         _expect(len(key) == 2, f"internal memory key {key!r} is not (function, param)")
-        by_param[KEY_SEP.join(key)] = [
+        by_param[_encode_key(key)] = [
             [value, count] for value, count in sorted(counter.items(), key=_pair_sort_key)
         ]
     return {
@@ -153,20 +166,18 @@ def _memory_from_json(raw: Any) -> SuccessMemory:
     _expect(isinstance(raw_by_task, dict), "memory 'by_task_function' must be an object")
     by_task: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for encoded_key, rows in raw_by_task.items():
-        parts = encoded_key.split(KEY_SEP)
-        _expect(len(parts) == 3, f"memory key {encoded_key!r} must encode 3 fields")
+        parts = _decode_key(encoded_key, 3)
         _expect(
             isinstance(rows, list) and all(isinstance(row, dict) for row in rows),
             f"memory entry {encoded_key!r} must be a list of argument objects",
         )
-        by_task[tuple(parts)] = [dict(row) for row in rows]
+        by_task[parts] = [dict(row) for row in rows]
 
     raw_by_param = raw.get("by_function_param", {})
     _expect(isinstance(raw_by_param, dict), "memory 'by_function_param' must be an object")
     by_param: dict[tuple[str, str], Counter] = {}
     for encoded_key, pairs in raw_by_param.items():
-        parts = encoded_key.split(KEY_SEP)
-        _expect(len(parts) == 2, f"memory key {encoded_key!r} must encode 2 fields")
+        parts = _decode_key(encoded_key, 2)
         _expect(isinstance(pairs, list), f"memory entry {encoded_key!r} must be a list")
         counter: Counter = Counter()
         for pair in pairs:
@@ -184,7 +195,7 @@ def _memory_from_json(raw: Any) -> SuccessMemory:
                 f"memory count {count!r} is not a non-negative integer",
             )
             counter[value] += count
-        by_param[tuple(parts)] = counter
+        by_param[parts] = counter
 
     successful_calls = raw.get("successful_calls", 0)
     _expect(
@@ -249,6 +260,13 @@ class RuleSet:
     built_at: str = ""
     source: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if not self.version:
+            raise ValueError(
+                "RuleSet.version is required; build rulesets through "
+                "create()/build_from_sources()/load()/loads()"
+            )
+
     # -- construction -------------------------------------------------------
     @classmethod
     def create(
@@ -289,7 +307,6 @@ class RuleSet:
         queries_dir: Path | str,
         *,
         models: Iterable[str] | None = None,
-        models_label: str | None = None,
         built_at: str | None = None,
         source: dict[str, Any] | None = None,
     ) -> "RuleSet":
@@ -305,19 +322,23 @@ class RuleSet:
         calls = load_calls(calls_path)
         schemas, schema_stats = build_schema_index(queries_dir)
         schemas, fidelity = refine_schema_index(schemas, calls)
-        train_calls = list(calls) if models is None else [
-            call for call in calls if call.model in set(models)
-        ]
+        selected_models = None if models is None else set(models)
+        train_calls = (
+            list(calls)
+            if selected_models is None
+            else [call for call in calls if call.model in selected_models]
+        )
         memory = SuccessMemory.build(train_calls, schemas)
         extractors = ExtractorMap.learn(train_calls, schemas)
-        if models_label is None:
-            models_label = "all" if models is None else ",".join(sorted(models))
+        train_models_label = (
+            "all" if selected_models is None else ",".join(sorted(selected_models))
+        )
         provenance: dict[str, Any] = {
             "calls": str(calls_path),
             "queries": str(queries_dir),
             "calls_count": len(calls),
             "train_calls": len(train_calls),
-            "train_models": models_label,
+            "train_models": train_models_label,
             "schema_index": {
                 "functions": len(schemas),
                 "api_entries": schema_stats.get("api_entries"),

@@ -66,12 +66,8 @@ def main() -> int:
         calls_path,
         queries_dir,
         models=None if args.models == "all" else TRAIN_MODELS,
-        models_label="all" if args.models == "all" else "fixed-three",
         built_at=args.built_at,
-        source={
-            "build_script": "scripts/build_toolguard_ruleset.py",
-            "training_policy": args.models,
-        },
+        source={"build_script": "scripts/build_toolguard_ruleset.py"},
     )
     elapsed = time.perf_counter() - started
 
