@@ -13,7 +13,6 @@ header as the HTTP API; stdio is trusted local IPC and is never authenticated.
 from __future__ import annotations
 
 import argparse
-import hmac
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
+from .auth import API_KEY_HEADER, INVALID_KEY_DETAIL, api_key_matches
 from .config import SERVICE_NAME, ServiceConfig, configure_logging
 from .models import RepairRequest
 from .service import ToolGuardService
@@ -42,8 +42,9 @@ INSTRUCTIONS = (
 class ApiKeyMiddleware:
     """Pure-ASGI middleware requiring ``X-API-Key`` on every HTTP request.
 
-    The comparison is constant-time (same helper as the HTTP API) so a wrong key cannot be
-    probed byte by byte.  Non-HTTP scopes (lifespan, websocket) pass through untouched.
+    The comparison is the shared constant-time helper (same one as the HTTP API) so a wrong
+    key cannot be probed byte by byte and non-ASCII values fail closed as 401.  Non-HTTP
+    scopes (lifespan, websocket) pass through untouched.
     """
 
     def __init__(self, app: Any, api_key: str) -> None:
@@ -54,9 +55,9 @@ class ApiKeyMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        provided = Headers(scope=scope).get("x-api-key")
-        if provided is None or not hmac.compare_digest(provided, self._api_key):
-            response = JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
+        provided = Headers(scope=scope).get(API_KEY_HEADER)
+        if not api_key_matches(provided, self._api_key):
+            response = JSONResponse({"detail": INVALID_KEY_DETAIL}, status_code=401)
             await response(scope, receive, send)
             return
         await self.app(scope, receive, send)

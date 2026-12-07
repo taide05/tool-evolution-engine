@@ -20,12 +20,12 @@ sliding minute and rejects the rest with HTTP 429 ``{"detail": "rate limit excee
 
 from __future__ import annotations
 
-import hmac
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
+from .auth import API_KEY_HEADER, INVALID_KEY_DETAIL, api_key_matches
 from .config import SERVICE_NAME, SERVICE_VERSION, ServiceConfig, configure_logging
 from .models import HealthStatus, ReloadResult, RepairRequest, RepairResponse
 from .ratelimit import ANONYMOUS_KEY, RateLimiter
@@ -66,16 +66,16 @@ def create_app(service: ToolGuardService | None = None) -> FastAPI:
 
     def require_api_key(
         request: Request,
-        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+        x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER),
     ) -> None:
         expected = get_service(request).config.api_key
         if expected is None:
             return
-        if x_api_key is None or not hmac.compare_digest(x_api_key, expected):
-            raise HTTPException(status_code=401, detail="invalid or missing API key")
+        if not api_key_matches(x_api_key, expected):
+            raise HTTPException(status_code=401, detail=INVALID_KEY_DETAIL)
 
     def client_key(request: Request) -> str:
-        provided = request.headers.get("X-API-Key")
+        provided = request.headers.get(API_KEY_HEADER)
         if provided:
             return provided
         if request.client is not None and request.client.host:
