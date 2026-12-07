@@ -13,13 +13,17 @@ RUN pip install --no-cache-dir .
 FROM python:3.13-slim
 WORKDIR /app
 RUN useradd --create-home appuser \
- && mkdir -p /app/data \
+ && mkdir -p /app/data /app/logs \
  && chown -R appuser:appuser /app
 COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 # The ruleset is built offline (39 MB recorded calls -> ~1.9 MB JSON) before the image build.
 COPY data/toolguard_ruleset.json /app/data/toolguard_ruleset.json
 ENV TOOLGUARD_RULESET_PATH=/app/data/toolguard_ruleset.json
+# Append-only audit log sink (one JSON line per event); stderr keeps the same lines too.
+# Mount a volume on /app/logs to keep them across container restarts (compose does this).
+ENV TOOLGUARD_LOG_FILE=/app/logs/service.jsonl
+VOLUME ["/app/logs"]
 EXPOSE 8000
 USER appuser
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

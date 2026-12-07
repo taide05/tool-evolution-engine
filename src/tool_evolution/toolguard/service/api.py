@@ -47,7 +47,7 @@ def create_app(service: ToolGuardService | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         if service is None:
             config = ServiceConfig.from_env()
-            configure_logging(config.log_level)
+            configure_logging(config.log_level, config.log_file)
             app.state.service = ToolGuardService.from_config(config)
             app.state.rate_limiter = RateLimiter(config.rate_limit_per_minute)
         yield

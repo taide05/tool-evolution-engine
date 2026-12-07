@@ -26,6 +26,11 @@ services:
       TOOLGUARD_SERVICE_KEY: ${TOOLGUARD_SERVICE_KEY:-}
       # 0 (default) disables HTTP rate limiting; e.g. 120 enables it per client per minute.
       TOOLGUARD_RATE_LIMIT_PER_MINUTE: ${TOOLGUARD_RATE_LIMIT_PER_MINUTE:-0}
+      # Append-only audit log sink (one JSON line per event); the named volume keeps the
+      # lines across container restarts.  stderr still receives the same lines.
+      TOOLGUARD_LOG_FILE: /app/logs/service.jsonl
+    volumes:
+      - toolguard-logs:/app/logs
     mem_limit: 512m
     cpus: 1.0
     restart: unless-stopped
@@ -49,4 +54,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  toolguard-logs:
   prometheus-data:
