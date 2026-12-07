@@ -5,17 +5,25 @@ Exposes exactly one MCP tool, ``repair_tool_call``, which returns the
 retries with the repaired arguments itself.
 
 Transport: ``stdio`` (default) or ``streamable-http`` (CLI flag ``--transport http``);
-stdio writes the protocol to stdout, so JSON request logs go to stderr.
+stdio writes the protocol to stdout, so JSON request logs go to stderr.  When
+``TOOLGUARD_SERVICE_KEY`` is set, the streamable-http app requires the same ``X-API-Key``
+header as the HTTP API; stdio is trusted local IPC and is never authenticated.
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import Receive, Scope, Send
 
 from .config import SERVICE_NAME, ServiceConfig, configure_logging
 from .models import RepairRequest
@@ -31,11 +39,68 @@ INSTRUCTIONS = (
 )
 
 
+class ApiKeyMiddleware:
+    """Pure-ASGI middleware requiring ``X-API-Key`` on every HTTP request.
+
+    The comparison is constant-time (same helper as the HTTP API) so a wrong key cannot be
+    probed byte by byte.  Non-HTTP scopes (lifespan, websocket) pass through untouched.
+    """
+
+    def __init__(self, app: Any, api_key: str) -> None:
+        self.app = app
+        self._api_key = api_key
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        provided = Headers(scope=scope).get("x-api-key")
+        if provided is None or not hmac.compare_digest(provided, self._api_key):
+            response = JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class ToolGuardFastMCP(FastMCP):
+    """FastMCP whose streamable-http app carries the service API-key middleware.
+
+    ``streamable_http_app()`` builds a fresh Starlette app on each call, so the middleware
+    is attached in this override rather than once on an instance the caller may discard.
+    """
+
+    def __init__(self, *args: Any, api_key: str | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.api_key = api_key
+
+    def streamable_http_app(self) -> Starlette:
+        app = super().streamable_http_app()
+        if self.api_key:
+            app.add_middleware(ApiKeyMiddleware, api_key=self.api_key)
+        return app
+
+
 def create_mcp(
-    service: ToolGuardService, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT
+    service: ToolGuardService,
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    api_key: str | None = None,
 ) -> FastMCP:
-    """Wrap the deep service in one FastMCP tool (no business logic here)."""
-    server = FastMCP(SERVICE_NAME, instructions=INSTRUCTIONS, host=host, port=port)
+    """Wrap the deep service in one FastMCP tool (no business logic here).
+
+    ``api_key`` defaults to ``ServiceConfig.api_key`` (``TOOLGUARD_SERVICE_KEY``): when it
+    resolves to a non-empty value the streamable-http transport requires it, matching the
+    HTTP API; stdio keeps working exactly as before.
+    """
+    effective_key = api_key if api_key is not None else service.config.api_key
+    server = ToolGuardFastMCP(
+        SERVICE_NAME,
+        instructions=INSTRUCTIONS,
+        host=host,
+        port=port,
+        api_key=effective_key,
+    )
 
     @server.tool(name=MCP_TOOL_NAME)
     def repair_tool_call(
@@ -73,12 +138,18 @@ def main(argv: list[str] | None = None) -> int:
     config = ServiceConfig.from_env()
     if args.ruleset:
         config = replace(config, ruleset_path=Path(args.ruleset))
-    configure_logging(config.log_level)
+    configure_logging(config.log_level, config.log_file)
     service = ToolGuardService.from_config(config)
-    transport = "streamable-http" if args.transport == "http" else "stdio"
     try:
         server = create_mcp(service, host=args.host, port=args.port)
-        server.run(transport=transport)
+        if args.transport == "http":
+            # server.streamable_http_app() returns the Starlette app with the API-key
+            # middleware already attached (when TOOLGUARD_SERVICE_KEY is set); uvicorn serves
+            # that app directly, so auth applies before any MCP session is created.
+            app = server.streamable_http_app()
+            uvicorn.run(app, host=args.host, port=args.port)
+        else:
+            server.run(transport="stdio")
     finally:
         service.shutdown()
     return 0
