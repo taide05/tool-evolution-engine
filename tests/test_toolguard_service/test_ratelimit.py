@@ -62,6 +62,34 @@ def test_rate_limiter_empty_key_is_anonymous() -> None:
 
 
 # ---------------------------------------------------------------------------
+# bounded key table (resource invariant, white-box; LRU eviction is a decision)
+# ---------------------------------------------------------------------------
+def test_rate_limiter_key_table_is_bounded_under_active_load() -> None:
+    """5000 live keys must not grow the table past the hard cap (all keys still active)."""
+    limiter = RateLimiter(limit_per_minute=1, now=lambda: 0.0)
+
+    for index in range(5000):
+        limiter.allow(f"client-{index}")
+
+    assert len(limiter._hits) <= 4096
+
+
+def test_rate_limiter_evicts_oldest_key_when_full() -> None:
+    """When every tracked key is still active, the least recently allowed key is evicted."""
+    limiter = RateLimiter(limit_per_minute=1, now=lambda: 0.0)
+
+    assert limiter.allow("oldest") is True
+    assert limiter.allow("oldest") is False  # window exhausted; the key stays tracked
+
+    for index in range(4096):
+        assert limiter.allow(f"churn-{index}") is True
+
+    # The table overflowed, so the long-idle key was evicted and starts a fresh window.
+    assert limiter.allow("oldest") is True
+    assert len(limiter._hits) <= 4096
+
+
+# ---------------------------------------------------------------------------
 # configuration (TOOLGUARD_RATE_LIMIT_PER_MINUTE)
 # ---------------------------------------------------------------------------
 def test_config_rate_limit_defaults_to_zero() -> None:
