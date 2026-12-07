@@ -1,0 +1,52 @@
+# ToolGuard repair service + Prometheus scrape/alert demo (single host).
+#
+# Prerequisites (the ruleset artifact is built offline and is not in git):
+#     python scripts/build_toolguard_ruleset.py
+# Start / stop:
+#     docker compose -f deploy/observability/docker-compose.yml up -d
+#     docker compose -f deploy/observability/docker-compose.yml down
+# Endpoints:
+#     http://127.0.0.1:8000/metrics   ToolGuard service (host-exposed)
+#     http://127.0.0.1:9090/targets   Prometheus UI (scrapes toolguard-service:8000)
+#
+# No `deploy.resources`: its semantics are unstable outside swarm; plain mem_limit/cpus are
+# used instead.  This is a single-instance, single-host setup — not production HA.
+
+services:
+  toolguard-service:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.service
+    image: toolguard-service:local
+    ports:
+      - "8000:8000"
+    environment:
+      # Open local demo mode by default; set TOOLGUARD_SERVICE_KEY to require X-API-Key
+      # (then see the note in prometheus.yml about scraping /metrics with the same key).
+      TOOLGUARD_SERVICE_KEY: ${TOOLGUARD_SERVICE_KEY:-}
+      # 0 (default) disables HTTP rate limiting; e.g. 120 enables it per client per minute.
+      TOOLGUARD_RATE_LIMIT_PER_MINUTE: ${TOOLGUARD_RATE_LIMIT_PER_MINUTE:-0}
+    mem_limit: 512m
+    cpus: 1.0
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    depends_on:
+      - toolguard-service
+    mem_limit: 512m
+    cpus: 1.0
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
