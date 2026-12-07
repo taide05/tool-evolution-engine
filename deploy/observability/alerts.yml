@@ -1,0 +1,53 @@
+# Example alerting rules for the ToolGuard repair service (three rules, kept deliberately
+# small).  Thresholds are illustrative for a single instance; tune them against your own
+# baseline before paging anyone.
+groups:
+  - name: toolguard-service
+    rules:
+      # 1) Error ratio: fail-open decisions are honest, but a sustained spike means the
+      #    service is failing open far more often than the offline evaluation baseline.
+      - alert: ToolGuardRepairErrorRatioHigh
+        expr: |
+          (
+            sum(rate(toolguard_service_repair_requests_total{decision="error"}[5m]))
+            /
+            sum(rate(toolguard_service_repair_requests_total[5m]))
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ToolGuard repair error ratio above 5%"
+          description: >-
+            fail-open errors are {{ $value | humanizePercentage }} of repair requests over
+            the last 5 minutes.
+
+      # 2) Latency: the service fails open after a timeout (default 2000 ms); p99 above
+      #    one second is a useful early warning that the repair path is degrading.
+      - alert: ToolGuardRepairP99LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(toolguard_service_repair_latency_seconds_bucket[5m])) by (le)
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ToolGuard repair p99 latency above 1 s"
+          description: >-
+            p99 repair latency is {{ $value | humanizeDuration }} over the last 5 minutes
+            (fail-open timeout is 2 s).
+
+      # 3) Ruleset reloads: the old ruleset is kept on failure, so a failed reload is not
+      #    an outage — but a silent failure means a stale ruleset is serving traffic.
+      - alert: ToolGuardRulesetReloadFailed
+        expr: increase(toolguard_service_ruleset_reload_total{result="error"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ToolGuard ruleset reload failed"
+          description: >-
+            {{ $value | humanize }} ruleset reload(s) failed in the last 10 minutes; the
+            previous ruleset is still serving.
