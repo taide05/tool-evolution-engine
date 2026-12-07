@@ -59,3 +59,36 @@ jobs:
 
       - name: ToolGuard offline subset
         run: python -m pytest tests/test_toolguard -q -p no:cacheprovider
+
+  evidence:
+    name: toolguard evidence gate (artifact contracts + verifier rescore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Both steps are read-only over the committed evidence: the contract validator only
+    # reads benchmarks/toolguard/*.json, and the rescore writes its JSON diff to /tmp (never
+    # back into the repo).  This is a CI gate on the committed evidence, not a re-run of the
+    # offline/live evaluation and it produces no new headline numbers.
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project + dev deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Validate ToolGuard artifact contracts (read-only)
+        run: python scripts/validate_toolguard_artifacts.py
+
+      - name: Rescore committed live artifacts with the relational verifier (read-only)
+        run: python scripts/rescore_toolguard_verifier.py --output /tmp/verifier_rescore.json
