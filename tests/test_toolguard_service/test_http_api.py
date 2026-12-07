@@ -273,3 +273,38 @@ async def test_no_auth_configured_means_open_local_demo(app_factory) -> None:
     async with _http_client(app) as client:
         assert (await client.post("/v1/repair", json=REPAIR_BODY)).status_code == 200
         assert (await client.get("/metrics")).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# HTTP rate limiting (Phase 1, P0)
+# ---------------------------------------------------------------------------
+async def test_repair_returns_429_when_rate_limited(app_factory) -> None:
+    app = app_factory(repair_fn=lambda call, active: no_repair_result(), rate_limit=1)
+    headers = {"X-API-Key": "same-client"}
+    async with _http_client(app) as client:
+        first = await client.post("/v1/repair", json=REPAIR_BODY, headers=headers)
+        second = await client.post("/v1/repair", json=REPAIR_BODY, headers=headers)
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.json() == {"detail": "rate limit exceeded"}
+
+
+async def test_healthz_and_metrics_not_rate_limited(app_factory) -> None:
+    app = app_factory(repair_fn=lambda call, active: no_repair_result(), rate_limit=1)
+    async with _http_client(app) as client:
+        # exhaust the window on /v1/repair, then prove the observability routes are exempt
+        assert (await client.post("/v1/repair", json=REPAIR_BODY)).status_code == 200
+        assert (await client.post("/v1/repair", json=REPAIR_BODY)).status_code == 429
+        for _ in range(5):
+            assert (await client.get("/healthz")).status_code == 200
+            assert (await client.get("/metrics")).status_code == 200
+
+
+async def test_rate_limited_metric_increments(app_factory) -> None:
+    app = app_factory(repair_fn=lambda call, active: no_repair_result(), rate_limit=1)
+    headers = {"X-API-Key": "same-client"}
+    async with _http_client(app) as client:
+        await client.post("/v1/repair", json=REPAIR_BODY, headers=headers)
+        await client.post("/v1/repair", json=REPAIR_BODY, headers=headers)
+        text = (await client.get("/metrics")).text
+    assert "toolguard_service_rate_limited_total 1" in text

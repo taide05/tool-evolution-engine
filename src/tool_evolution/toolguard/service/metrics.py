@@ -6,6 +6,7 @@ hand-written (``text/plain; version=0.0.4``):
 * ``toolguard_service_repair_requests_total{decision}`` — counter
 * ``toolguard_service_repair_latency_seconds`` — histogram (fixed buckets)
 * ``toolguard_service_ruleset_reload_total{result}`` — counter
+* ``toolguard_service_rate_limited_total`` — counter (HTTP 429s; Phase 1)
 * ``toolguard_service_ruleset_info{version}`` — gauge (value 1 when a ruleset is loaded)
 """
 
@@ -32,6 +33,7 @@ class Metrics:
         self._latency_count = 0
         self._reload_results: Counter[str] = Counter()
         self._ruleset_version: str | None = None
+        self._rate_limited = 0
 
     def record_repair(self, decision: str, latency_seconds: float) -> None:
         with self._lock:
@@ -46,6 +48,10 @@ class Metrics:
         with self._lock:
             self._reload_results[result] += 1
 
+    def record_rate_limited(self) -> None:
+        with self._lock:
+            self._rate_limited += 1
+
     def set_ruleset_version(self, version: str | None) -> None:
         with self._lock:
             self._ruleset_version = version
@@ -59,6 +65,7 @@ class Metrics:
                 "latency_sum_seconds": self._latency_sum,
                 "latency_count": self._latency_count,
                 "reload_results": dict(self._reload_results),
+                "rate_limited_total": self._rate_limited,
                 "ruleset_version": self._ruleset_version,
             }
 
@@ -69,6 +76,7 @@ class Metrics:
             latency_sum = self._latency_sum
             latency_count = self._latency_count
             reloads = dict(self._reload_results)
+            rate_limited = self._rate_limited
             version = self._ruleset_version
 
         lines: list[str] = []
@@ -100,6 +108,12 @@ class Metrics:
             lines.append(
                 f'toolguard_service_ruleset_reload_total{{result="{label}"}} {reloads[result]}'
             )
+
+        lines.append(
+            "# HELP toolguard_service_rate_limited_total HTTP requests rejected by rate limiting."
+        )
+        lines.append("# TYPE toolguard_service_rate_limited_total counter")
+        lines.append(f"toolguard_service_rate_limited_total {rate_limited}")
 
         lines.append("# HELP toolguard_service_ruleset_info Active ruleset version (value 1).")
         lines.append("# TYPE toolguard_service_ruleset_info gauge")
