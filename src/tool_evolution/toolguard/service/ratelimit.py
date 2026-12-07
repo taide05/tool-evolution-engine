@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Callable
 
 ANONYMOUS_KEY = "anonymous"
@@ -22,7 +22,14 @@ _MAX_TRACKED_KEYS = 4096
 
 
 class RateLimiter:
-    """Allow at most ``limit_per_minute`` requests per client key per sliding window."""
+    """Allow at most ``limit_per_minute`` requests per client key per sliding window.
+
+    Memory is bounded by ``_MAX_TRACKED_KEYS``: when the table is full even after expired
+    keys are dropped, the least recently allowed key is evicted to make room.  Eviction is a
+    best-effort memory cap, not a fairness guarantee — an evicted client simply gets a fresh
+    window.  It also does not prevent evasion: with auth disabled the client key is the
+    ``X-API-Key`` header itself, so rotating it still bypasses per-client limiting.
+    """
 
     def __init__(
         self,
@@ -34,7 +41,7 @@ class RateLimiter:
         self.window_seconds = window_seconds
         self._now = now
         self._lock = threading.Lock()
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
 
     @property
     def enabled(self) -> bool:
@@ -52,12 +59,17 @@ class RateLimiter:
             if hits is None:
                 if len(self._hits) >= _MAX_TRACKED_KEYS:
                     self._forget_expired(cutoff)
+                if len(self._hits) >= _MAX_TRACKED_KEYS:
+                    # Every tracked key is still active: evict the least recently allowed one
+                    # so the table can never exceed its hard cap.
+                    self._hits.popitem(last=False)
                 hits = self._hits[key] = deque()
             while hits and hits[0] <= cutoff:
                 hits.popleft()
             if len(hits) >= self.limit_per_minute:
                 return False
             hits.append(now)
+            self._hits.move_to_end(key)  # most recently allowed key is the last to be evicted
             return True
 
     def _forget_expired(self, cutoff: float) -> None:
