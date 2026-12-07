@@ -108,6 +108,7 @@ def make_service(ruleset):
         api_key: str | None = None,
         ruleset_path: str | None = None,
         metrics=None,
+        rate_limit: int = 0,
     ) -> ToolGuardService:
         active = ruleset if ruleset_override is _UNSET else ruleset_override
         config = ServiceConfig(
@@ -116,6 +117,7 @@ def make_service(ruleset):
             repair_timeout_ms=timeout_ms,
             workers=workers,
             log_level="INFO",
+            rate_limit_per_minute=rate_limit,
         )
         kwargs: dict = {"repair_fn": repair_fn, "config": config}
         if loader is not None:
