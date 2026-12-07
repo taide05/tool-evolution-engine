@@ -308,3 +308,19 @@ async def test_rate_limited_metric_increments(app_factory) -> None:
         await client.post("/v1/repair", json=REPAIR_BODY, headers=headers)
         text = (await client.get("/metrics")).text
     assert "toolguard_service_rate_limited_total 1" in text
+
+
+# ---------------------------------------------------------------------------
+# non-ASCII API key (Phase 2, P0)
+# ---------------------------------------------------------------------------
+async def test_repair_non_ascii_api_key_is_401(app_factory) -> None:
+    # The latin-1 header value reaches the app as the non-ASCII str "café"; comparing it
+    # with hmac.compare_digest(str, str) used to raise TypeError -> 500.  It must fail closed.
+    app = app_factory(repair_fn=lambda call, active: no_repair_result(), api_key="secret")
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/v1/repair", json=REPAIR_BODY, headers=[(b"X-API-Key", b"caf\xe9")]
+        )
+    assert response.status_code == 401
+    assert response.json() == {"detail": "invalid or missing API key"}

@@ -51,3 +51,13 @@ def test_mcp_http_api_key_defaults_to_service_config(make_service) -> None:
         with_key = client.post("/mcp", json={}, headers={"X-API-Key": "from-config"})
     assert without_key.status_code == 401
     assert with_key.status_code != 401
+
+
+def test_mcp_http_non_ascii_key_is_401(make_service) -> None:
+    # A latin-1 header value used to reach hmac.compare_digest as a non-ASCII str and blow
+    # up with TypeError (500); it must be a plain 401 like any other invalid key.
+    app = _http_app(make_service(), api_key="secret")
+    with TestClient(app, base_url=BASE_URL, raise_server_exceptions=False) as client:
+        response = client.post("/mcp", json={}, headers=[(b"X-API-Key", b"caf\xe9")])
+    assert response.status_code == 401
+    assert response.json() == {"detail": "invalid or missing API key"}
