@@ -5,7 +5,7 @@
 # Start / stop:
 #     docker compose -f deploy/observability/docker-compose.yml up -d
 #     docker compose -f deploy/observability/docker-compose.yml down
-# Endpoints:
+# Endpoints (default host ports; override with TOOLGUARD_HOST_PORT / PROMETHEUS_HOST_PORT):
 #     http://127.0.0.1:8000/metrics   ToolGuard service (host-exposed)
 #     http://127.0.0.1:9090/targets   Prometheus UI (scrapes toolguard-service:8000)
 #
@@ -19,7 +19,9 @@ services:
       dockerfile: Dockerfile.service
     image: toolguard-service:local
     ports:
-      - "8000:8000"
+      # Published host port only; the container always listens on 8000.  Override with
+      # TOOLGUARD_HOST_PORT when the default port is already taken on the host.
+      - "${TOOLGUARD_HOST_PORT:-8000}:8000"
     environment:
       # Open local demo mode by default; set TOOLGUARD_SERVICE_KEY to require X-API-Key
       # (then see the note in prometheus.yml about scraping /metrics with the same key).
@@ -38,7 +40,8 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     ports:
-      - "9090:9090"
+      # Published host port only; Prometheus always listens on 9090 inside the network.
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
