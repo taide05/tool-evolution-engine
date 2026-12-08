@@ -155,7 +155,7 @@ V2 的 MCP 验证从“同一中间件在 MCP 上也能重试”升级为**部�
 - 结论：修正预算不对称后，guard 相对 baseline 的优势仍然成立（clean+1 **+59.4pp**，V2 口径 +65.6pp；差距主要是 baseline 在 fx 任务上获得了更多预算），且 guard 在两种锚点下都是 100%。
 
 - 传输无关性验证：`ToolGuard` 本体一行未改，新增的是 `MCPBridge`（含重连）/`MCPMultiBackend`（多 server 路由 + 未注册别名）adapter；
-- 测试：MCP SDK 内存 transport 集成测试覆盖 schema 转换、`isError`→taxonomy、参数修复、transient 重试、双 server 路由、catalog drift 解析；toolguard 测试 **153 passed**（全仓 **462 passed**，0 failed/0 error；此前记录的 Windows 临时目录 ACL 环境错误在当前完全权限运行下未再出现）。2026-12-06 在线服务增量后全仓为 **515 passed**（153 toolguard 子集不变）；2026-12-08 生产化补丁后全仓为 **544 passed**（81 服务测试）。
+- 测试：MCP SDK 内存 transport 集成测试覆盖 schema 转换、`isError`→taxonomy、参数修复、transient 重试、双 server 路由、catalog drift 解析；toolguard 测试 **153 passed**（全仓 **462 passed**，0 failed/0 error；此前记录的 Windows 临时目录 ACL 环境错误在当前完全权限运行下未再出现）。2026-12-06 在线服务增量后全仓为 **515 passed**（153 toolguard 子集不变）；2026-12-08 生产化补丁后全仓为 **544 passed**（82 服务测试）。
 
 artifact：V2 [`benchmarks/toolguard/mcp_demo_v2.json`](benchmarks/toolguard/mcp_demo_v2.json)（历史协议），V3 [`benchmarks/toolguard/mcp_demo_v3.json`](benchmarks/toolguard/mcp_demo_v3.json)（当前主口径；`experiment=ToolGuard_mcp_multiserver_live_ab_v3_baseline_anchor`、`protocol.budget_anchor=baseline`；本轮用 `--from-records` 从 checkpoint 重建生成元数据，records/aggregate 未变）。
 
@@ -261,7 +261,7 @@ MCP  (FastMCP)   repair_tool_call（stdio / streamable-http）
 
 ### 本机受控验证（2026-12-06，Windows 10 / Python 3.13 / uvicorn 0.52.1）
 
-- 53 个服务测试（RuleSet 7 / Service 23 / HTTP 17 / MCP 6）；全仓 515 tests 全绿。（2026-12-08 生产化补丁后为 **81 个服务测试 / 全仓 544 passed**。）
+- 53 个服务测试（RuleSet 7 / Service 23 / HTTP 17 / MCP 6）；全仓 515 tests 全绿。（2026-12-08 生产化补丁后为 **82 个服务测试 / 全仓 544 passed**。）
 - 真实规则集 2,140,105 B、version `dbd72d0c5b22`；`trends_for_youtube_music_api_detailed` 的 `country` 修复与 CLI 一致（`{"country":"US"}`，`memory_value_normalize:country`）。
 - 压测（单机、单 payload、1000 请求/档、conc16 重复 3 次）：
 
@@ -283,7 +283,7 @@ MCP  (FastMCP)   repair_tool_call（stdio / streamable-http）
 - CI 证据门禁：`.github/workflows/ci.yml` 的 evidence job 只读跑 artifact 契约与 rescore（756 条 0 变化）。
 - 审计日志：`TOOLGUARD_LOG_FILE` 追加 JSON lines；镜像 `/app/logs` + compose 卷；无轮转。
 - MCP HTTP：设置 `TOOLGUARD_SERVICE_KEY` 时 streamable-http 需要 `X-API-Key`（无/错/非 ASCII 均 401）；stdio 不鉴权；无 TLS。
-- 测试：81 个服务测试；全仓 544 passed（2026-12-08）。
+- 测试：82 个服务测试；全仓 544 passed（2026-12-08）。
 
 ### 复现
 
