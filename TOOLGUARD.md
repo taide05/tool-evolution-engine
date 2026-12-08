@@ -155,7 +155,7 @@ V2 的 MCP 验证从“同一中间件在 MCP 上也能重试”升级为**部�
 - 结论：修正预算不对称后，guard 相对 baseline 的优势仍然成立（clean+1 **+59.4pp**，V2 口径 +65.6pp；差距主要是 baseline 在 fx 任务上获得了更多预算），且 guard 在两种锚点下都是 100%。
 
 - 传输无关性验证：`ToolGuard` 本体一行未改，新增的是 `MCPBridge`（含重连）/`MCPMultiBackend`（多 server 路由 + 未注册别名）adapter；
-- 测试：MCP SDK 内存 transport 集成测试覆盖 schema 转换、`isError`→taxonomy、参数修复、transient 重试、双 server 路由、catalog drift 解析；toolguard 测试 **153 passed**（全仓 **462 passed**，0 failed/0 error；此前记录的 Windows 临时目录 ACL 环境错误在当前完全权限运行下未再出现）。2026-12-06 在线服务增量后全仓为 **515 passed**（153 toolguard 子集不变）。
+- 测试：MCP SDK 内存 transport 集成测试覆盖 schema 转换、`isError`→taxonomy、参数修复、transient 重试、双 server 路由、catalog drift 解析；toolguard 测试 **153 passed**（全仓 **462 passed**，0 failed/0 error；此前记录的 Windows 临时目录 ACL 环境错误在当前完全权限运行下未再出现）。2026-12-06 在线服务增量后全仓为 **515 passed**（153 toolguard 子集不变）；2026-12-08 生产化补丁后全仓为 **544 passed**（81 服务测试）。
 
 artifact：V2 [`benchmarks/toolguard/mcp_demo_v2.json`](benchmarks/toolguard/mcp_demo_v2.json)（历史协议），V3 [`benchmarks/toolguard/mcp_demo_v3.json`](benchmarks/toolguard/mcp_demo_v3.json)（当前主口径；`experiment=ToolGuard_mcp_multiserver_live_ab_v3_baseline_anchor`、`protocol.budget_anchor=baseline`；本轮用 `--from-records` 从 checkpoint 重建生成元数据，records/aggregate 未变）。
 
@@ -256,12 +256,12 @@ MCP  (FastMCP)   repair_tool_call（stdio / streamable-http）
 - 规则集离线构建：`python scripts/build_toolguard_ruleset.py`（默认全部成功调用；`--models fixed-three` 为评测口径），产物约 2.1 MB，`data/` gitignored。
 - 启动加载规则集；`POST /v1/admin/reload` 原子热更新（失败保留旧版本）。
 - fail-open：内部异常/超时（默认 2000ms）/规则集不可用统一返回 `decision=error|not_ready`、`repaired=false`，HTTP 仍 200，调用方不会被服务阻塞。
-- 可观测：`/metrics` 输出 Prometheus 文本（请求计数、延迟直方图、reload 计数、版本 gauge）；每条请求一行 JSON 日志。
-- 可选鉴权：设置 `TOOLGUARD_SERVICE_KEY` 后 `/v1/*` 与 `/metrics` 需要 `X-API-Key`；`/healthz` 豁免。
+- 可观测：`/metrics` 输出 Prometheus 文本（请求计数、延迟直方图、reload 计数、429 限流计数、版本 gauge）；每条请求一行 JSON 日志。
+- 可选鉴权：设置 `TOOLGUARD_SERVICE_KEY` 后 `/v1/*` 与 `/metrics` 需要 `X-API-Key`；`/healthz` 豁免；MCP streamable-http 同样需要该 key，stdio 不鉴权。
 
 ### 本机受控验证（2026-12-06，Windows 10 / Python 3.13 / uvicorn 0.52.1）
 
-- 53 个服务测试（RuleSet 7 / Service 23 / HTTP 17 / MCP 6）；全仓 515 tests 全绿。
+- 53 个服务测试（RuleSet 7 / Service 23 / HTTP 17 / MCP 6）；全仓 515 tests 全绿。（2026-12-08 生产化补丁后为 **81 个服务测试 / 全仓 544 passed**。）
 - 真实规则集 2,140,105 B、version `dbd72d0c5b22`；`trends_for_youtube_music_api_detailed` 的 `country` 修复与 CLI 一致（`{"country":"US"}`，`memory_value_normalize:country`）。
 - 压测（单机、单 payload、1000 请求/档、conc16 重复 3 次）：
 
@@ -274,7 +274,16 @@ MCP  (FastMCP)   repair_tool_call（stdio / streamable-http）
   2 worker 相对 1 worker 约 **+59%**；4 worker 与 2 worker 基本持平。以上是本机受控测量，不是生产延迟；Windows 上 `uvicorn --workers` 被 terminate 时会遗留 worker 进程，压测脚本用 `taskkill /T` 清理。
 - Docker：`python scripts/build_toolguard_ruleset.py && docker build -f Dockerfile.service -t toolguard-service .`；镜像 `inspect.Size` 151 MB、非 root、`HEALTHCHECK /healthz`。
 - **query 文本抽取的对照（负结果）**：对 969 条可评估失败，比较服务路径（带 `extractor_map` + 任务文本）与 CLI 路径（无 extractor）：两者都修复 **594** 条，服务独有修复 **0 条**。extractor 在其中 30 条被接受，但这 30 条在 CLI 路径下全部由 `memory_replay_successful_call` 修复——在完整成功记忆下，文本抽取与记忆重放重叠，边际增量为 0。fixed-three 口径同样为 579/579、独有 0。
-- 限制：超时后线程不可取消（结果丢弃）；MCP 面未鉴权（生产需网络层隔离）；热更新需显式调用；单 payload/单机压测；规则集不进 git（构建产物）。
+- 限制：超时后线程不可取消（结果丢弃）；MCP HTTP 面需 `X-API-Key`（stdio 不鉴权，生产仍需网络层隔离/TLS）；热更新需显式调用；单 payload/单机压测；规则集不进 git（构建产物）。
+
+### 生产化增量（2026-12-08，PR #5）
+
+- 可选 HTTP 限流：`TOOLGUARD_RATE_LIMIT_PER_MINUTE`（默认 0 关闭）；`/v1/*` 超限返回 429；`/healthz`、`/metrics` 豁免；进程内滑动窗口，4096 key 硬上限 + LRU 淘汰（内存上限，不防 key 轮换绕过）。
+- Prometheus：`deploy/observability/{docker-compose,prometheus,alerts}.yml`；5s scrape；3 条告警（repair error ratio、p99、reload failure）；`/metrics` 新增 `toolguard_service_rate_limited_total`。
+- CI 证据门禁：`.github/workflows/ci.yml` 的 evidence job 只读跑 artifact 契约与 rescore（756 条 0 变化）。
+- 审计日志：`TOOLGUARD_LOG_FILE` 追加 JSON lines；镜像 `/app/logs` + compose 卷；无轮转。
+- MCP HTTP：设置 `TOOLGUARD_SERVICE_KEY` 时 streamable-http 需要 `X-API-Key`（无/错/非 ASCII 均 401）；stdio 不鉴权；无 TLS。
+- 测试：81 个服务测试；全仓 544 passed（2026-12-08）。
 
 ### 复现
 
