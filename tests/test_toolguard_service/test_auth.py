@@ -33,3 +33,8 @@ def test_api_key_matches_rejects_non_ascii_without_raising() -> None:
     # hmac.compare_digest(str, str) raises TypeError on non-ASCII values; the helper must
     # fail closed instead of turning a bad header into a 500.
     assert api_key_matches("café", "secret") is False
+
+
+def test_api_key_matches_rejects_matching_non_ascii() -> None:
+    # Strict ASCII contract: even identical non-ASCII values on both sides must not match.
+    assert api_key_matches("café", "café") is False
