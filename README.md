@@ -1,12 +1,20 @@
-# Tool Evolution Engine — Agent 工具调用自适应优化引擎
+# Tool Evolution Engine — Agent 工具调用中间件
 
-> **当前分支状态（`feat/toolguard`）**：本 README 描述的是项目历史底座（TEE 数据分析管道），其中指标为历史口径、不作为当前证据。当前工作与全部可复现证据在 **[TOOLGUARD.md](TOOLGUARD.md)**：工具调用可靠性中间件（离线真实轨迹评测 + live 端到端 A/B + 真实 MCP 集成 + 多模型复制）。
+> **当前主线：ToolGuard**。TEE 在 Agent 与工具之间做调用前确定性参数修复与瞬态重试，不改变工具实现；支持离线真实轨迹评测、live A/B、真实 MCP 接入和在线修复服务（FastAPI + FastMCP）。完整证据与复现入口见 **[TOOLGUARD.md](TOOLGUARD.md)**。
+>
+> 本 README 下半部分是项目历史底座（TEE 数据分析管道）的说明，指标为历史口径，只作背景，不作为当前证据。
 
-> TEE 本身不是 Agent——它不包含 LLM 调用、prompt engineering 或 Agent 编排。它是运行在 Agent 和工具之间的**数据分析管道**：采集 Agent 的工具调用轨迹，用统计/机器学习/图算法分析优化，把结果反馈给 Agent 系统。
+## 当前状态（2026-12-08 冻结，main `2d8d24e`）
 
-让 Agent 的工具调用能力从"瞎试"变成"越用越聪明"——采集每次工具调用的轨迹数据，分析失败模式、学习参数分布、挖掘技能组合，最终通过信用评分和灰度路由安全地把优化部署上线。
+- 全仓 **544 tests**；service 子集 **82**；toolguard 子集 **153**；13 artifacts；756 条比较记录重判 0 变化。
+- 离线：30,120 记录调用 / 7,636 traces / 1,033 失败 / 969 可评估；accepted 557 = **57.5%**（519 schema-valid + 38 value-verified）；412 未覆盖；cross-model 172/277 = **62.1%**。
+- live：单模型 59/93→93/93；三模型 39/62、40/62、43/62→62/62；双 MCP 13/32→32/32；16 条真实 API 错误 4/4 可推导修复、12 条失败；V5 10/12→12/12（负结果）。
+- 在线服务：FastAPI 4 端点 + FastMCP 1 工具；fail-open 2000ms；规则集热更新；可选 `X-API-Key`；MCP HTTP 需 key（stdio 不鉴权）；限流默认关闭（4096 key LRU）；Prometheus 3 告警；CI evidence；日志 sink；Docker；多 worker P99 43.4/26.4/28.0ms（707/1126/1151 rps）。
+- 限制：live 为确定性注入，不是生产观测；限流/指标进程内；无 TLS；MCP stdio 不鉴权；日志无轮转。
 
-## 为什么值得关注
+## 历史底座（只作背景，指标为历史口径）
+
+### 为什么值得关注
 
 Agent 项目通常关注 prompt 怎么写、模型选哪个，很少关注工具调用本身的质量。现实是：
 
